@@ -4,7 +4,7 @@ import os, sys, time, struct, socket, random, argparse, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bacnet_wire import (
     Reader, build_readprop, build_ip_udp, extract_apdu,
-    parse_readprop_ack, BAC_PORT, resolve_src_and_bcast,
+    parse_readprop_ack, BAC_PORT, resolve_src_and_bcast, ack_matches, drain,
 )
 
 def batch_read(reader, dst_ip, dst_port, requests, dnet=None, dadr=None):
@@ -13,6 +13,7 @@ def batch_read(reader, dst_ip, dst_port, requests, dnet=None, dadr=None):
     requests: list of (obj_type, obj_instance, prop_id, label)
     Returns: [(label, values_or_None), ...] in same order as requests.
     """
+    drain(reader.rx)            # stale replies (incl. BACstac's) from before this batch
     invoke_to_idx = {}
     for i, (obj_type, obj_inst, prop_id, _label) in enumerate(requests):
         invoke_id = random.randint(1, 254)
@@ -45,7 +46,8 @@ def batch_read(reader, dst_ip, dst_port, requests, dnet=None, dadr=None):
         if apdu is None or len(apdu) < 3:
             continue
         inv = apdu[1]
-        if inv in invoke_to_idx and apdus[invoke_to_idx[inv]] is None:
+        if inv in invoke_to_idx and apdus[invoke_to_idx[inv]] is None \
+                and ack_matches(apdu, *requests[invoke_to_idx[inv]][:3]):
             apdus[invoke_to_idx[inv]] = apdu
             remaining -= 1
 

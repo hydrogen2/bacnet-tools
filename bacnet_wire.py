@@ -289,6 +289,41 @@ def parse_readprop_ack(apdu):
 
 # ---------- Reader (raw-socket ReadProperty client) ----------
 
+def ack_matches(apdu, obj_type, obj_inst, prop_id):
+    """True unless `apdu` is a ReadProperty-ACK for a *different* object/property.
+
+    The invoke id is one byte and the edge's own BACstac shares UDP/47808 with
+    these tools, so its ACKs reach our raw RX socket too; on a busy gateway an
+    invoke-id match alone picks up BACstac's reply for another object ~10% of
+    the time (PDD CC2AND3 2026-12-02: 2085/21600 reads wrong, proven against a
+    pcap).  A ReadProperty-ACK echoes objectIdentifier and propertyIdentifier,
+    so check them.  Error/Reject/Abort PDUs carry no object and pass through.
+    """
+    if not apdu or apdu[0] >> 4 != APDU_COMPLEX_ACK:
+        return True
+    if len(apdu) < 9 or apdu[2] != SVC_READ_PROPERTY or apdu[3] != 0x0C:
+        return False
+    if apdu[4:8] != struct.pack('!I', (obj_type << 22) | obj_inst):
+        return False
+    t = apdu[8]
+    if t & 0xF8 != 0x18:
+        return False
+    n = t & 7
+    return int.from_bytes(apdu[9:9 + n], 'big') == prop_id
+
+
+def drain(sock):
+    """Discard whatever the RX socket buffered since the last call (mostly BACstac traffic)."""
+    old = sock.gettimeout()
+    sock.setblocking(False)
+    try:
+        while True:
+            sock.recv(65535)
+    except (BlockingIOError, OSError):
+        pass
+    finally:
+        sock.settimeout(old)
+
 class Reader:
     """One-at-a-time ReadProperty over raw sockets. Each instance owns one
     TX+RX socket pair; use one per thread when parallelizing."""
@@ -328,6 +363,7 @@ class Reader:
                 apdu, _, _ = extract_apdu(udp[8:ulen])
                 if apdu is None or len(apdu) < 3: continue
                 if apdu[1] != invoke_id: continue
+                if not ack_matches(apdu, obj_type, obj_inst, prop_id): continue
                 return apdu
         return None
 
